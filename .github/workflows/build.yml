@@ -54,6 +54,11 @@ jobs:
           cheese
           gamemode
           procps
+          xfce4-power-manager
+          xfce4-power-manager-plugins
+          xfce4-pulseaudio-plugin
+          pavucontrol
+          xfce4-notifyd
           wget
           ca-certificates
           firmware-linux
@@ -179,7 +184,30 @@ jobs:
             background CONT
           fi
 
-          xfce4-panel --restart >/dev/null 2>&1 &
+          # Клавиши яркости и звука, значки на панели
+          xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/handle-brightness-keys -n -t bool -s true
+          xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/show-panel-label -n -t int -s 1
+
+          add_plugin() {  # $1 = номер, $2 = тип
+            ids=$(xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids | grep -E '^[0-9]+$')
+            [ -n "$ids" ] || return 0
+            args=""
+            for id in $ids; do
+              # такой значок уже есть: второй не добавляем
+              [ "$(xfconf-query -c xfce4-panel -p "/plugins/plugin-$id" 2>/dev/null)" = "$2" ] && return 0
+              args="$args -t int -s $id"
+            done
+            xfconf-query -c xfce4-panel -p "/plugins/plugin-$1" -n -t string -s "$2"
+            xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids -n -a $args -t int -s "$1"
+          }
+          add_plugin 107 pulseaudio
+          add_plugin 108 power-manager-plugin
+          xfconf-query -c xfce4-panel -p /plugins/plugin-107/enable-keyboard-shortcuts -n -t bool -s true
+
+          # Закрываем панель и запускаем заново отдельным процессом
+          xfce4-panel --quit >/dev/null 2>&1
+          sleep 2
+          pgrep -x xfce4-panel >/dev/null || setsid -f xfce4-panel >/dev/null 2>&1
           mkdir -p "$HOME/.config" && echo "$style" > "$HOME/.config/myos-style"
           STYLE
           chmod +x config/includes.chroot/usr/local/bin/myos-style
@@ -193,11 +221,24 @@ jobs:
           Categories=Settings;
           APP
 
+          cat > config/includes.chroot/usr/local/bin/myos-login <<'LOGIN'
+          #!/bin/sh
+          # Запускается при каждом входе
+          sleep 5
+          test -f "$HOME/.config/myos-style" || /usr/local/bin/myos-style windows
+          # Сторож панели: несколько раз проверяем и запускаем, если она не работает
+          for i in 1 2 3 4 5 6; do
+            sleep 5
+            pgrep -x xfce4-panel >/dev/null || setsid -f xfce4-panel >/dev/null 2>&1
+          done
+          LOGIN
+          chmod +x config/includes.chroot/usr/local/bin/myos-login
+
           cat > config/includes.chroot/etc/xdg/autostart/myos-first.desktop <<'AUTO'
           [Desktop Entry]
           Type=Application
-          Name=MyOS first start
-          Exec=sh -c 'test -f "$HOME/.config/myos-style" || { sleep 5; /usr/local/bin/myos-style windows; }'
+          Name=MyOS start
+          Exec=/usr/local/bin/myos-login
           OnlyShowIn=XFCE;
           AUTO
 
