@@ -1,0 +1,78 @@
+name: Build OS
+
+on:
+  workflow_dispatch:
+
+env:
+  OS_NAME: MyOS   # название системы: латиницей, без пробелов
+
+jobs:
+  iso:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write build script
+        run: |
+          cat > build.sh <<'SCRIPT'
+          set -e
+          apt-get update
+          apt-get install -y live-build
+          mkdir /tmp/os
+          cd /tmp/os
+
+          lb config \
+            --distribution trixie \
+            --architectures amd64 \
+            --binary-images iso-hybrid \
+            --archive-areas "main contrib non-free non-free-firmware" \
+            --debian-installer none \
+            --iso-volume "$OS_NAME" \
+            --bootappend-live "boot=live components locales=ru_RU.UTF-8 keyboard-layouts=us,ru keyboard-options=grp:alt_shift_toggle timezone=Asia/Irkutsk hostname=myos username=user"
+
+          mkdir -p config/package-lists config/hooks/normal
+
+          cat > config/package-lists/os.list.chroot <<'LIST'
+          task-xfce-desktop
+          task-russian
+          task-russian-desktop
+          user-setup
+          sudo
+          calamares
+          calamares-settings-debian
+          network-manager-gnome
+          firefox-esr
+          firefox-esr-l10n-ru
+          vlc
+          lynis
+          debsecan
+          unattended-upgrades
+          firmware-linux
+          firmware-iwlwifi
+          firmware-realtek
+          firmware-atheros
+          firmware-brcm80211
+          firmware-mediatek
+          firmware-sof-signed
+          LIST
+
+          cat > config/hooks/normal/0100-name.hook.chroot <<HOOK
+          #!/bin/sh
+          set -e
+          sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="$OS_NAME 0.1"/' /usr/lib/os-release
+          HOOK
+          chmod +x config/hooks/normal/0100-name.hook.chroot
+
+          lb build
+          cp ./*.iso "/work/$OS_NAME.iso"
+          SCRIPT
+
+      - name: Build ISO
+        run: docker run --rm --privileged -e OS_NAME -v "$PWD:/work" debian:trixie bash /work/build.sh
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.OS_NAME }}
+          path: ${{ env.OS_NAME }}.iso
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
