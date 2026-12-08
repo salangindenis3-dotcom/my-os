@@ -52,6 +52,8 @@ jobs:
           gnome-themes-extra
           papirus-icon-theme
           cheese
+          gamemode
+          procps
           wget
           ca-certificates
           firmware-linux
@@ -129,6 +131,53 @@ jobs:
               xfconf-query -c xfce4-desktop -p "$base/image-style" -n -t int -s 5
             done
           done
+
+          # Значки быстрого запуска на главной панели
+          add_launchers() {
+            current=$(xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids | grep -E '^[0-9]+$' | grep -vE '^10[1-6]$')
+            [ -n "$current" ] || return 0
+            new=""
+            n=101
+            for names in firefox-esr "org.telegram.desktop telegramdesktop" discord steam "org.gnome.Cheese" "thunar Thunar"; do
+              for name in $names; do
+                file="${APPDIR:-/usr/share/applications}/$name.desktop"
+                [ -f "$file" ] || continue
+                mkdir -p "$HOME/.config/xfce4/panel/launcher-$n"
+                cp "$file" "$HOME/.config/xfce4/panel/launcher-$n/$name.desktop"
+                xfconf-query -c xfce4-panel -p "/plugins/plugin-$n" -n -t string -s launcher
+                xfconf-query -c xfce4-panel -p "/plugins/plugin-$n/items" -n -a -t string -s "$name.desktop"
+                new="$new $n"
+                break
+              done
+              n=$((n + 1))
+            done
+
+            # порядок: сначала меню "Приложения", потом значки, потом остальное
+            set -- $current
+            args="-t int -s $1"
+            shift
+            for id in $new "$@"; do args="$args -t int -s $id"; done
+            xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids -n -a $args
+          }
+          add_launchers
+
+          # Игровой режим: пауза фоновых программ и отключение эффектов окон.
+          # Discord и Steam не трогаем: они нужны во время игры.
+          background() {
+            for app in /usr/lib/firefox-esr/ telegram-desktop cheese; do
+              pkill "-$1" -u "$(id -u)" -f "$app"
+            done
+          }
+
+          if [ "$style" = game ]; then
+            xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false
+            background STOP
+            zenity --info --timeout=10 --width=360 --title="Игровой режим" \
+              --text="Firefox, Telegram и камера на паузе. Чтобы вернуть их, выбери другой стиль." &
+          else
+            xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s true
+            background CONT
+          fi
 
           xfce4-panel --restart >/dev/null 2>&1 &
           mkdir -p "$HOME/.config" && echo "$style" > "$HOME/.config/myos-style"
