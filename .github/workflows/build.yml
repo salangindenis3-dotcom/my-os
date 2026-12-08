@@ -45,6 +45,15 @@ jobs:
           lynis
           debsecan
           unattended-upgrades
+          zenity
+          x11-xserver-utils
+          xfconf
+          librsvg2-common
+          gnome-themes-extra
+          papirus-icon-theme
+          cheese
+          wget
+          ca-certificates
           firmware-linux
           firmware-iwlwifi
           firmware-realtek
@@ -60,6 +69,109 @@ jobs:
           sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="$OS_NAME 0.1"/' /usr/lib/os-release
           HOOK
           chmod +x config/hooks/normal/0100-name.hook.chroot
+
+          mkdir -p config/includes.chroot/usr/local/bin config/includes.chroot/usr/share/applications \
+            config/includes.chroot/etc/xdg/autostart config/includes.chroot/usr/share/backgrounds/myos
+
+          wallpaper() {
+            cat > "config/includes.chroot/usr/share/backgrounds/myos/$1.svg" <<SVG
+          <svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080">
+            <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#0b0b14"/><stop offset="1" stop-color="$2"/>
+            </linearGradient></defs>
+            <rect width="1920" height="1080" fill="url(#g)"/>
+            <text x="960" y="570" font-family="sans-serif" font-size="120" font-weight="bold" fill="#ffffff" text-anchor="middle">MyOS</text>
+          </svg>
+          SVG
+          }
+          wallpaper windows "#1565c0"
+          wallpaper mac "#7b3fb5"
+          wallpaper game "#b71c1c"
+
+          cat > config/includes.chroot/usr/local/bin/myos-style <<'STYLE'
+          #!/bin/sh
+          # Переключатель стилей MyOS: windows, mac или game
+          style="$1"
+          if [ -z "$style" ]; then
+            style=$(zenity --list --title="MyOS: Стиль" --text="Выбери стиль" --height=260 --width=360 \
+              --hide-column=1 --column=id --column="Стиль" \
+              windows "Как Windows" mac "Как macOS" game "Игровой") || exit 0
+          fi
+
+          panel() { xfconf-query -c xfce4-panel -p "/panels/$1" -n -t "$2" -s "$3"; }
+
+          case "$style" in
+            windows) pos="p=8;x=0;y=0";  size=40; theme=Adwaita;      icons=Papirus;      dock=no ;;
+            mac)     pos="p=6;x=0;y=0";  size=28; theme=Adwaita;      icons=Papirus;      dock=yes ;;
+            game)    pos="p=8;x=0;y=0";  size=48; theme=Adwaita-dark; icons=Papirus-Dark; dock=no ;;
+            *) exit 1 ;;
+          esac
+
+          panel panel-1/position string "$pos"
+          panel panel-1/position-locked bool true
+          panel panel-1/length uint 100
+          panel panel-1/size uint "$size"
+
+          if [ "$dock" = yes ]; then
+            xfconf-query -c xfce4-panel -p /panels -n -a -t int -s 1 -t int -s 2
+            panel panel-2/size uint 56
+          else
+            xfconf-query -c xfce4-panel -p /panels -n -a -t int -s 1
+          fi
+
+          xfconf-query -c xsettings -p /Net/ThemeName -n -t string -s "$theme"
+          xfconf-query -c xsettings -p /Net/IconThemeName -n -t string -s "$icons"
+
+          for monitor in $(xrandr --listmonitors | awk 'NR>1 {print $NF}'); do
+            for ws in 0 1 2 3; do
+              base="/backdrop/screen0/monitor$monitor/workspace$ws"
+              xfconf-query -c xfce4-desktop -p "$base/last-image" -n -t string -s "/usr/share/backgrounds/myos/$style.svg"
+              xfconf-query -c xfce4-desktop -p "$base/image-style" -n -t int -s 5
+            done
+          done
+
+          xfce4-panel --restart >/dev/null 2>&1 &
+          mkdir -p "$HOME/.config" && echo "$style" > "$HOME/.config/myos-style"
+          STYLE
+          chmod +x config/includes.chroot/usr/local/bin/myos-style
+
+          cat > config/includes.chroot/usr/share/applications/myos-style.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=MyOS: Стиль
+          Exec=/usr/local/bin/myos-style
+          Icon=preferences-desktop-theme
+          Categories=Settings;
+          APP
+
+          cat > config/includes.chroot/etc/xdg/autostart/myos-first.desktop <<'AUTO'
+          [Desktop Entry]
+          Type=Application
+          Name=MyOS first start
+          Exec=sh -c 'test -f "$HOME/.config/myos-style" || { sleep 5; /usr/local/bin/myos-style windows; }'
+          OnlyShowIn=XFCE;
+          AUTO
+
+          cat > config/hooks/normal/0200-apps.hook.chroot <<'APPS'
+          #!/bin/sh
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+
+          # Steam нужны 32-битные библиотеки
+          dpkg --add-architecture i386
+          echo "deb http://deb.debian.org/debian trixie-backports main" > /etc/apt/sources.list.d/backports.list
+          apt-get update
+          apt-get install -y steam-installer mesa-vulkan-drivers:i386 libgl1-mesa-dri:i386
+
+          # Telegram из репозитория trixie-backports
+          apt-get install -y -t trixie-backports telegram-desktop
+
+          # Discord: официальный пакет с discord.com
+          wget -O /tmp/discord.deb "https://discord.com/api/download?platform=linux&format=deb"
+          apt-get install -y /tmp/discord.deb
+          rm /tmp/discord.deb
+          APPS
+          chmod +x config/hooks/normal/0200-apps.hook.chroot
 
           lb build
           cp ./*.iso "/work/$OS_NAME.iso"
