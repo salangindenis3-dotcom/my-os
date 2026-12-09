@@ -58,6 +58,8 @@ jobs:
           xfce4-power-manager-plugins
           xfce4-pulseaudio-plugin
           pavucontrol
+          pulseaudio-utils
+          brightnessctl
           xfce4-notifyd
           wget
           ca-certificates
@@ -204,6 +206,28 @@ jobs:
           add_plugin 108 power-manager-plugin
           xfconf-query -c xfce4-panel -p /plugins/plugin-107/enable-keyboard-shortcuts -n -t bool -s true
 
+          # Значок яркости прямо перед значком звука
+          add_brightness() {
+            ids=$(xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids | grep -E '^[0-9]+$' | grep -vx 109)
+            [ -n "$ids" ] || return 0
+            mkdir -p "$HOME/.config/xfce4/panel/launcher-109"
+            cp "${APPDIR:-/usr/share/applications}/myos-brightness.desktop" "$HOME/.config/xfce4/panel/launcher-109/" || return 0
+            xfconf-query -c xfce4-panel -p /plugins/plugin-109 -n -t string -s launcher
+            xfconf-query -c xfce4-panel -p /plugins/plugin-109/items -n -a -t string -s myos-brightness.desktop
+            args=""
+            placed=no
+            for id in $ids; do
+              if [ "$placed" = no ] && [ "$(xfconf-query -c xfce4-panel -p "/plugins/plugin-$id" 2>/dev/null)" = pulseaudio ]; then
+                args="$args -t int -s 109"
+                placed=yes
+              fi
+              args="$args -t int -s $id"
+            done
+            [ "$placed" = yes ] || args="$args -t int -s 109"
+            xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids -n -a $args
+          }
+          add_brightness
+
           # Закрываем панель и запускаем заново отдельным процессом
           xfce4-panel --quit >/dev/null 2>&1
           sleep 2
@@ -220,6 +244,32 @@ jobs:
           Icon=preferences-desktop-theme
           Categories=Settings;
           APP
+
+          cat > config/includes.chroot/usr/local/bin/myos-brightness <<'BRIGHT'
+          #!/bin/sh
+          # Ползунок яркости экрана
+          now=$(brightnessctl -c backlight -m | head -n 1 | cut -d, -f4 | tr -d '%')
+          if [ -z "$now" ]; then
+            zenity --error --text="Не удалось найти управление яркостью"
+            exit 1
+          fi
+          [ "$now" -lt 5 ] && now=5
+          zenity --scale --title="Яркость" --text="Яркость экрана, %" \
+            --min-value=5 --max-value=100 --step=5 --value="$now" --print-partial |
+          while read -r value; do
+            brightnessctl -c backlight set "$value%" >/dev/null
+          done
+          BRIGHT
+          chmod +x config/includes.chroot/usr/local/bin/myos-brightness
+
+          cat > config/includes.chroot/usr/share/applications/myos-brightness.desktop <<'BAPP'
+          [Desktop Entry]
+          Type=Application
+          Name=Яркость
+          Exec=/usr/local/bin/myos-brightness
+          Icon=display-brightness-symbolic
+          Categories=Settings;
+          BAPP
 
           cat > config/includes.chroot/usr/local/bin/myos-login <<'LOGIN'
           #!/bin/sh
