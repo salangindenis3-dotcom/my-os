@@ -59,6 +59,7 @@ jobs:
           xfce4-pulseaudio-plugin
           pavucontrol
           pulseaudio-utils
+          alsa-utils
           brightnessctl
           xfce4-notifyd
           wget
@@ -97,14 +98,45 @@ jobs:
           wallpaper mac "#7b3fb5"
           wallpaper game "#b71c1c"
 
+          cat > config/includes.chroot/usr/share/backgrounds/myos/aero.svg <<SVG
+          <svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080">
+            <defs>
+              <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#1e88e5"/><stop offset="0.6" stop-color="#81d4fa"/><stop offset="1" stop-color="#e1f5fe"/>
+              </linearGradient>
+              <linearGradient id="hill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#9ccc3c"/><stop offset="1" stop-color="#2e7d32"/>
+              </linearGradient>
+              <radialGradient id="b" cx="0.35" cy="0.3" r="0.8">
+                <stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/>
+                <stop offset="0.6" stop-color="#b3e5fc" stop-opacity="0.25"/>
+                <stop offset="1" stop-color="#ffffff" stop-opacity="0.55"/>
+              </radialGradient>
+            </defs>
+            <rect width="1920" height="1080" fill="url(#sky)"/>
+            <ellipse cx="1500" cy="220" rx="260" ry="70" fill="#ffffff" opacity="0.55"/>
+            <ellipse cx="1650" cy="260" rx="200" ry="55" fill="#ffffff" opacity="0.45"/>
+            <ellipse cx="350" cy="160" rx="220" ry="55" fill="#ffffff" opacity="0.5"/>
+            <path d="M0 800 Q 500 640 1000 760 T 1920 700 L1920 1080 L0 1080 Z" fill="url(#hill)"/>
+            <path d="M0 900 Q 600 800 1200 890 T 1920 860 L1920 1080 L0 1080 Z" fill="#2e7d32" opacity="0.7"/>
+            <g stroke="#ffffff" stroke-opacity="0.7" stroke-width="3" fill="url(#b)">
+              <circle cx="300" cy="620" r="110"/><circle cx="520" cy="470" r="60"/>
+              <circle cx="1450" cy="560" r="140"/><circle cx="1180" cy="380" r="45"/>
+              <circle cx="1720" cy="420" r="70"/><circle cx="800" cy="300" r="35"/>
+              <circle cx="960" cy="640" r="90"/><circle cx="150" cy="330" r="40"/>
+            </g>
+            <text x="960" y="560" font-family="sans-serif" font-size="120" font-weight="bold" fill="#ffffff" fill-opacity="0.9" text-anchor="middle">MyOS</text>
+          </svg>
+          SVG
+
           cat > config/includes.chroot/usr/local/bin/myos-style <<'STYLE'
           #!/bin/sh
-          # Переключатель стилей MyOS: windows, mac или game
+          # Переключатель стилей MyOS: windows, mac, game или aero
           style="$1"
           if [ -z "$style" ]; then
-            style=$(zenity --list --title="MyOS: Стиль" --text="Выбери стиль" --height=260 --width=360 \
+            style=$(zenity --list --title="MyOS: Стиль" --text="Выбери стиль" --height=300 --width=360 \
               --hide-column=1 --column=id --column="Стиль" \
-              windows "Как Windows" mac "Как macOS" game "Игровой") || exit 0
+              windows "Как Windows" mac "Как macOS" game "Игровой" aero "Фрутигер Аэро") || exit 0
           fi
 
           panel() { xfconf-query -c xfce4-panel -p "/panels/$1" -n -t "$2" -s "$3"; }
@@ -113,6 +145,7 @@ jobs:
             windows) pos="p=8;x=0;y=0";  size=40; theme=Adwaita;      icons=Papirus;      dock=no ;;
             mac)     pos="p=6;x=0;y=0";  size=28; theme=Adwaita;      icons=Papirus;      dock=yes ;;
             game)    pos="p=8;x=0;y=0";  size=48; theme=Adwaita-dark; icons=Papirus-Dark; dock=no ;;
+            aero)    pos="p=8;x=0;y=0";  size=44; theme=Adwaita;      icons=Papirus;      dock=no ;;
             *) exit 1 ;;
           esac
 
@@ -126,6 +159,15 @@ jobs:
             panel panel-2/size uint 56
           else
             xfconf-query -c xfce4-panel -p /panels -n -a -t int -s 1
+          fi
+
+          # Фрутигер Аэро: стеклянная голубая панель; в других стилях обычная
+          if [ "$style" = aero ]; then
+            panel panel-1/background-style uint 1
+            xfconf-query -c xfce4-panel -p /panels/panel-1/background-rgba -n -a \
+              -t double -s 0.35 -t double -s 0.70 -t double -s 0.95 -t double -s 0.55
+          else
+            panel panel-1/background-style uint 0
           fi
 
           xfconf-query -c xsettings -p /Net/ThemeName -n -t string -s "$theme"
@@ -261,6 +303,77 @@ jobs:
           done
           BRIGHT
           chmod +x config/includes.chroot/usr/local/bin/myos-brightness
+
+          cat > config/includes.chroot/usr/local/bin/myos-sound-fix <<'SOUNDFIX'
+          #!/bin/bash
+          # Чинит тихие встроенные динамики на ноутбуках с Realtek ALC269.
+          # Пробует варианты по очереди и спрашивает, слышно ли звук.
+          [ "$(id -u)" = 0 ] || exec sudo -E "$0" "$@"
+          U="${SUDO_USER:-user}"
+          msg() { runuser -u "$U" -- zenity "$@" 2>/dev/null; }
+
+          dev=""
+          for d in /sys/class/sound/hwC*D0; do
+            grep -qi "0x10ec02" "$d/vendor_id" 2>/dev/null && dev="$d" && break
+          done
+          if [ -z "$dev" ]; then
+            msg --info --width=360 --text="Звуковой чип Realtek ALC269 не найден. Исправление для этого ноутбука не нужно."
+            exit 0
+          fi
+          card=$(basename "$dev" | sed 's/^hwC\([0-9]*\)D0$/\1/')
+          vendor=$(cat "$dev/vendor_id"); sub=$(cat "$dev/subsystem_id")
+
+          # освобождаем звуковую карту
+          runuser -u "$U" -- systemctl --user stop pulseaudio.socket pulseaudio.service 2>/dev/null
+          pkill -u "$U" pulseaudio 2>/dev/null
+          sleep 1
+
+          try() {  # $1 = список пинов
+            echo 1 > "$dev/clear"
+            for pin in $1; do echo "$pin 0x90170110" > "$dev/user_pin_configs"; done
+            echo 1 > "$dev/reconfig" || return 1
+            sleep 1
+            amixer -c "$card" sset Master 70% unmute >/dev/null 2>&1
+            amixer -c "$card" sset Speaker 100% unmute >/dev/null 2>&1
+            timeout 7 speaker-test -D "plughw:$card,0" -c 2 -t wav -l 1 >/dev/null 2>&1
+            msg --question --width=360 --title="Звук MyOS" --text="Звук был слышен из динамиков ноутбука?"
+          }
+
+          found=""
+          for pins in "0x14" "0x17" "0x14 0x17"; do
+            if try "$pins"; then found="$pins"; break; fi
+          done
+
+          if [ -n "$found" ]; then
+            # запоминаем исправление на постоянно (для установленной системы)
+            {
+              echo "[codec]"
+              echo "${vendor} ${sub} 0"
+              echo "[pincfg]"
+              for pin in $found; do echo "$pin 0x90170110"; done
+            } > /lib/firmware/myos-hda.fw
+            echo "options snd-hda-intel patch=$(for i in $(seq 0 "$card"); do [ "$i" = "$card" ] && printf 'myos-hda.fw' || printf ','; done)" > /etc/modprobe.d/myos-sound.conf
+            msg --info --width=360 --text="Готово: динамики работают. Исправление сохранено."
+          else
+            echo 1 > "$dev/clear"; echo 1 > "$dev/reconfig"
+            msg --warning --width=380 --text="Не получилось подобрать настройку. Напиши разработчику модель ноутбука."
+          fi
+
+          runuser -u "$U" -- systemctl --user start pulseaudio.socket 2>/dev/null
+          runuser -u "$U" -- pulseaudio --start 2>/dev/null
+          exit 0
+          SOUNDFIX
+          chmod +x config/includes.chroot/usr/local/bin/myos-sound-fix
+
+          cat > config/includes.chroot/usr/share/applications/myos-sound-fix.desktop <<'SFAPP'
+          [Desktop Entry]
+          Type=Application
+          Name=Починить звук
+          Comment=Подобрать настройку встроенных динамиков
+          Exec=/usr/local/bin/myos-sound-fix
+          Icon=audio-speakers
+          Categories=Settings;
+          SFAPP
 
           cat > config/includes.chroot/usr/share/applications/myos-brightness.desktop <<'BAPP'
           [Desktop Entry]
