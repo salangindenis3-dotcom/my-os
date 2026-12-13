@@ -37,6 +37,19 @@ jobs:
           user-setup
           sudo
           python3
+          python3-opencv
+          python3-numpy
+          ffmpeg
+          v4l2loopback-dkms
+          v4l2loopback-utils
+          sox
+          libsox-fmt-all
+          clamav
+          clamav-freshclam
+          firejail
+          debsums
+          iproute2
+          mousepad
           calamares
           calamares-settings-debian
           grub-efi-amd64-bin
@@ -87,7 +100,7 @@ jobs:
           cat > config/hooks/normal/0100-name.hook.chroot <<HOOK
           #!/bin/sh
           set -e
-          sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="$OS_NAME 0.1"/' /usr/lib/os-release
+          sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="$OS_NAME 0.2"/' /usr/lib/os-release
           HOOK
           chmod +x config/hooks/normal/0100-name.hook.chroot
 
@@ -378,141 +391,9 @@ jobs:
           SOUNDFIX
           chmod +x config/includes.chroot/usr/local/bin/myos-sound-fix
 
-          cat > config/hooks/normal/0300-zapret.hook.chroot <<'ZHOOK'
-          #!/bin/sh
-          (
-            mkdir -p /tmp/z /usr/share/myos/zapret
-            URL=$(wget -qO- https://api.github.com/repos/bol-van/zapret/releases/latest \
-              | grep -o '"browser_download_url": *"[^"]*"' | grep -v embedded | grep '\.tar\.gz' | head -1 \
-              | sed 's/.*"\(http[^"]*\)"/\1/')
-            if [ -z "$URL" ]; then
-              TAG=$(wget --max-redirect=0 -S -O /dev/null https://github.com/bol-van/zapret/releases/latest 2>&1 \
-                | grep -i 'location:' | head -1 | sed 's#.*/tag/##' | tr -d '\r ')
-              [ -n "$TAG" ] && URL="https://github.com/bol-van/zapret/releases/download/$TAG/zapret-$TAG.tar.gz"
-            fi
-            echo "zapret URL: $URL"
-            wget -qO /tmp/z.tgz "$URL" && tar -xzf /tmp/z.tgz -C /tmp/z
-            D=$(ls -d /tmp/z/zapret-* | head -1)
-            install -m755 "$D/binaries/linux-x86_64/nfqws" /usr/local/bin/nfqws
-            cp "$D"/files/fake/*.bin /usr/share/myos/zapret/
-            rm -rf /tmp/z /tmp/z.tgz
-          ) || echo "ВНИМАНИЕ: zapret не установлен, обход DPI работать не будет"
-          exit 0
-          ZHOOK
-          chmod +x config/hooks/normal/0300-zapret.hook.chroot
-
-          mkdir -p config/includes.chroot/etc/myos/zapret config/includes.chroot/etc/systemd/system/multi-user.target.wants
-          cat > config/includes.chroot/etc/myos/zapret/hosts.txt <<'HOSTS'
-          discord.com
-          discord.gg
-          discord.media
-          discordapp.com
-          discordapp.net
-          discordcdn.com
-          discord.gift
-          discord.gifts
-          discord.new
-          discord.co
-          discord.dev
-          discord.design
-          discordstatus.com
-          discordsays.com
-          dis.gd
-          youtube.com
-          youtu.be
-          googlevideo.com
-          ytimg.com
-          ggpht.com
-          HOSTS
-          echo 1 > config/includes.chroot/etc/myos/zapret/current
-
-          cat > config/includes.chroot/usr/local/bin/myos-zapret <<'ZAPRET'
-          #!/bin/bash
-          DIR=/etc/myos/zapret
-          FAKE=/usr/share/myos/zapret
-          Q=200
-          HL="--hostlist=$DIR/hosts.txt"
-
-          args() {
-            case "$1" in
-              2) T443="--dpi-desync=multisplit --dpi-desync-split-seqovl=681 --dpi-desync-split-pos=1 --dpi-desync-split-seqovl-pattern=$FAKE/tls_clienthello_www_google_com.bin" ;;
-              3) T443="--dpi-desync=fake,split2 --dpi-desync-fooling=md5sig --dpi-desync-fake-tls=$FAKE/tls_clienthello_www_google_com.bin" ;;
-              4) T443="--dpi-desync=multisplit --dpi-desync-split-pos=2,sniext+1 --dpi-desync-split-seqovl=679 --dpi-desync-split-seqovl-pattern=$FAKE/tls_clienthello_www_google_com.bin" ;;
-              *) T443="--dpi-desync=fake,multidisorder --dpi-desync-split-pos=1,midsld --dpi-desync-fooling=badseq,md5sig" ;;
-            esac
-            echo "--qnum=$Q --filter-tcp=80 $HL --dpi-desync=fake,multisplit --dpi-desync-split-pos=method+2 --dpi-desync-fooling=md5sig --new \
-          --filter-tcp=443 $HL $T443 --new \
-          --filter-udp=443 $HL --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-quic=$FAKE/quic_initial_www_google_com.bin --new \
-          --filter-udp=19294-19344,50000-50100 --filter-l7=discord,stun --dpi-desync=fake --dpi-desync-repeats=6"
-          }
-
-          rules_add() {
-            modprobe nfnetlink_queue 2>/dev/null; modprobe nft_queue 2>/dev/null; modprobe nft_ct 2>/dev/null
-            nft delete table inet myos_zapret 2>/dev/null
-            nft -f - <<NFT
-          table inet myos_zapret {
-            chain post {
-              type filter hook postrouting priority 101; policy accept;
-              meta mark & 0x40000000 != 0 return
-              tcp dport { 80, 443 } ct original packets 1-6 queue flags bypass to $Q
-              udp dport { 443, 19294-19344, 50000-50100 } ct original packets 1-6 queue flags bypass to $Q
-            }
-          }
-          NFT
-          }
-          rules_del() { nft delete table inet myos_zapret 2>/dev/null; return 0; }
-
-          check() {
-            local a b
-            a=$(curl -s -o /dev/null --max-time 8 -w '%{http_code}' https://discord.com/api/v9/gateway)
-            b=$(curl -s -o /dev/null --max-time 8 -w '%{http_code}' https://cdn.discordapp.com/)
-            [ "$a" != 000 ] && [ "$b" != 000 ]
-          }
-
-          need_root() {
-            [ "$(id -u)" = 0 ] && return 0
-            if sudo -n true 2>/dev/null; then exec sudo -E "$0" "$@"; fi
-            exec pkexec env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" "$0" "$@"
-          }
-
-          U="${SUDO_USER:-${PKEXEC_UID:+$(id -nu "$PKEXEC_UID")}}"; U="${U:-user}"
-          msg() { runuser -u "$U" -- zenity "$@" 2>/dev/null; }
-
-          case "$1" in
-            run)       exec /usr/local/bin/nfqws $(args "$(cat $DIR/current 2>/dev/null || echo 1)") ;;
-            rules-add) rules_add ;;
-            rules-del) rules_del ;;
-            start)     need_root "$@"; systemctl restart myos-zapret ;;
-            stop)      need_root "$@"; systemctl stop myos-zapret ;;
-            status)    systemctl is-active myos-zapret; check && echo "Discord: открывается" || echo "Discord: не открывается" ;;
-            auto)
-              need_root "$@"
-              [ -x /usr/local/bin/nfqws ] || { msg --error --width=380 --text="Программа обхода не установилась при сборке образа. Пересобери образ."; exit 1; }
-              for n in 1 2 3 4; do
-                echo "$n" > $DIR/current
-                systemctl restart myos-zapret; sleep 3
-                if check; then
-                  systemctl enable myos-zapret >/dev/null 2>&1
-                  msg --info --width=380 --text="Готово: обход работает (вариант $n) и включён в автозапуск."
-                  exit 0
-                fi
-              done
-              systemctl stop myos-zapret
-              msg --warning --width=420 --text="Ни один из 4 вариантов не подошёл для твоего провайдера. Обход выключен."
-              exit 1 ;;
-            *)
-              ch=$(zenity --list --title="MyOS: обход блокировок" --height=300 --width=420 --hide-column=1 \
-                --column=id --column="Действие" auto "Включить (подобрать автоматически)" stop "Выключить" status "Проверить состояние") || exit 0
-              case "$ch" in
-                status) r=$("$0" status); zenity --info --width=360 --text="$r" ;;
-                *) "$0" "$ch" ;;
-              esac ;;
-          esac
-          ZAPRET
-          chmod +x config/includes.chroot/usr/local/bin/myos-zapret
-
           cat > config/includes.chroot/usr/local/bin/myos-proxy <<'PROXY'
           #!/bin/bash
+          # Менеджер системного прокси для приватности сети (HTTP / SOCKS5H).
           need_root() {
             [ "$(id -u)" = 0 ] && return 0
             if sudo -n true 2>/dev/null; then exec sudo -E "$0" "$@"; fi
@@ -562,7 +443,7 @@ jobs:
           [Desktop Entry]
           Type=Application
           Name=MyOS: Системный прокси
-          Comment=Задать или отключить внешний прокси (HTTP/SOCKS5H)
+          Comment=Настройка HTTP/SOCKS5H прокси для защиты сетевого трафика
           Exec=/usr/local/bin/myos-proxy
           Icon=network-workgroup
           Categories=Network;Settings;
@@ -689,6 +570,257 @@ jobs:
           Icon=applications-internet
           Categories=Network;Settings;
           CAPP
+
+          cat > config/includes.chroot/usr/local/bin/myos-cam-bg.py <<'CAMPY'
+          #!/usr/bin/env python3
+          import sys
+          import subprocess
+          import cv2
+          import numpy as np
+
+          mode = sys.argv[1] if len(sys.argv) > 1 else "blur"
+          dev = sys.argv[2] if len(sys.argv) > 2 else "/dev/video10"
+
+          cap = cv2.VideoCapture(0)
+          if not cap.isOpened():
+              sys.exit(1)
+
+          w, h, fps = 640, 480, 25
+          cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+          cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+          cap.set(cv2.CAP_PROP_FPS, fps)
+
+          ff = subprocess.Popen(
+              [
+                  "ffmpeg", "-loglevel", "error", "-y",
+                  "-f", "rawvideo", "-pix_fmt", "bgr24",
+                  "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
+                  "-f", "v4l2", "-pix_fmt", "yuv420p", dev,
+              ],
+              stdin=subprocess.PIPE,
+          )
+
+          cascade = cv2.CascadeClassifier(
+              cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+          )
+
+          try:
+              while True:
+                  ok, frame = cap.read()
+                  if not ok:
+                      break
+                  frame = cv2.resize(frame, (w, h))
+                  gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                  faces = cascade.detectMultiScale(gray, 1.2, 5, minSize=(60, 60))
+
+                  mask = np.zeros((h, w), dtype=np.float32)
+                  if len(faces) > 0:
+                      for (x, y, fw, fh) in faces:
+                          cx, cy = x + fw // 2, int(y + fh * 0.65)
+                          cv2.ellipse(mask, (cx, cy), (int(fw * 1.15), int(fh * 1.55)), 0, 0, 360, 1.0, -1)
+                      mask = cv2.GaussianBlur(mask, (41, 41), 0)
+                  else:
+                      cv2.ellipse(mask, (w // 2, int(h * 0.56)), (w // 4, int(h * 0.38)), 0, 0, 360, 1.0, -1)
+                      mask = cv2.GaussianBlur(mask, (51, 51), 0)
+
+                  if mode == "solid":
+                      bg = np.full_like(frame, (58, 28, 18))
+                  else:
+                      bg = cv2.GaussianBlur(frame, (45, 45), 0)
+
+                  m3 = mask[:, :, None]
+                  out = (frame.astype(np.float32) * m3 + bg.astype(np.float32) * (1.0 - m3)).astype(np.uint8)
+
+                  if mode == "avatar":
+                      for (x, y, fw, fh) in faces:
+                          cx, cy = x + fw // 2, y + fh // 2
+                          rx, ry = int(fw * 0.62), int(fh * 0.68)
+                          cv2.ellipse(out, (cx, cy), (rx, ry), 0, 0, 360, (255, 220, 120), -1)
+                          cv2.ellipse(out, (cx, cy), (rx, ry), 0, 0, 360, (40, 25, 15), 4)
+                          ex, ey = int(fw * 0.2), int(fh * 0.1)
+                          cv2.circle(out, (cx - ex, cy - ey), max(5, fw // 12), (25, 25, 35), -1)
+                          cv2.circle(out, (cx + ex, cy - ey), max(5, fw // 12), (25, 25, 35), -1)
+                          cv2.ellipse(out, (cx, cy + int(fh * 0.18)), (int(fw * 0.2), int(fh * 0.1)), 0, 10, 170, (25, 25, 35), 4)
+
+                  ff.stdin.write(out.tobytes())
+          except (KeyboardInterrupt, BrokenPipeError):
+              pass
+          finally:
+              cap.release()
+              if ff.stdin:
+                  ff.stdin.close()
+              ff.terminate()
+          CAMPY
+          chmod +x config/includes.chroot/usr/local/bin/myos-cam-bg.py
+
+          cat > config/includes.chroot/usr/local/bin/myos-studio <<'STUDIO'
+          #!/bin/bash
+          # Законный модуль приватности для звонков и правки скриптов MyOS:
+          # звуковые фильтры (виртуальный микрофон), фон и 2D-маска камеры, редактор скриптов ОС.
+          STATE="$HOME/.config/myos/studio"
+          mkdir -p "$STATE"
+
+          voice_stop() {
+            [ -f "$STATE/voice.pid" ] && kill "$(cat "$STATE/voice.pid")" 2>/dev/null || true
+            rm -f "$STATE/voice.pid"
+            if [ -f "$STATE/voice.mods" ]; then
+              tac "$STATE/voice.mods" | while read -r mod; do
+                [ -n "$mod" ] && pactl unload-module "$mod" 2>/dev/null || true
+              done
+              rm -f "$STATE/voice.mods"
+            fi
+          }
+
+          voice_start() {
+            preset="$1"
+            voice_stop
+            m1=$(pactl load-module module-null-sink sink_name=myos_voice_sink sink_properties=device.description=MyOS_Voice_Bus) || return 1
+            m2=$(pactl load-module module-remap-source master=myos_voice_sink.monitor source_name=myos_virtual_mic source_properties=device.description=MyOS_Virtual_Mic) || {
+              pactl unload-module "$m1" 2>/dev/null || true
+              return 1
+            }
+            printf '%s\n%s\n' "$m1" "$m2" > "$STATE/voice.mods"
+            case "$preset" in
+              deep)  fx="pitch -350 bass +4" ;;
+              high)  fx="pitch +380 treble +3" ;;
+              robot) fx="pitch -120 synth 0.02 sine 55 amod 0.55 equalizer 1200 1.5q +5" ;;
+              *)     fx="highpass 80 lowpass 7500" ;;
+            esac
+            setsid bash -c "exec sox -q -t pulseaudio default -t pulseaudio myos_voice_sink $fx" >/dev/null 2>&1 &
+            echo $! > "$STATE/voice.pid"
+            zenity --info --width=430 --text="Виртуальный микрофон MyOS_Virtual_Mic запущен (режим: $preset).\nВыбери его в настройках звука Discord или браузера."
+          }
+
+          cam_stop() {
+            [ -f "$STATE/cam.pid" ] && kill "$(cat "$STATE/cam.pid")" 2>/dev/null || true
+            rm -f "$STATE/cam.pid"
+          }
+
+          cam_start() {
+            mode="$1"
+            cam_stop
+            if [ ! -e /dev/video10 ]; then
+              pkexec modprobe v4l2loopback devices=1 video_nr=10 card_label="MyOS Virtual Cam" exclusive_caps=1 || {
+                zenity --error --width=420 --text="Не удалось загрузить модуль v4l2loopback (нужно ядро с заголовками/модулем v4l2loopback)."
+                return 1
+              }
+            fi
+            setsid /usr/local/bin/myos-cam-bg.py "$mode" /dev/video10 >/dev/null 2>&1 &
+            echo $! > "$STATE/cam.pid"
+            zenity --info --width=420 --text="Виртуальная камера MyOS Virtual Cam (/dev/video10) запущена (режим: $mode)."
+          }
+
+          edit_myos() {
+            target=$(zenity --list --title="Редактор скриптов и ярлыков MyOS" --width=520 --height=400 \
+              --column="Файл" \
+              /usr/local/bin/myos-style \
+              /usr/local/bin/myos-monitor \
+              /usr/local/bin/myos-proxy \
+              /usr/local/bin/myos-claude \
+              /usr/local/bin/myos-studio \
+              /usr/local/bin/myos-cam-bg.py \
+              /usr/local/bin/myos-shield \
+              /usr/share/applications/myos-studio.desktop \
+              /usr/share/applications/myos-shield.desktop) || return 0
+            pkexec env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" mousepad "$target"
+          }
+
+          ch=$(zenity --list --title="MyOS: Студия приватности и кода" --width=500 --height=410 --hide-column=1 \
+            --column=id --column="Действие" \
+            v_deep  "Голос: ниже (звуковой фильтр)" \
+            v_high  "Голос: выше (звуковой фильтр)" \
+            v_robot "Голос: эффект робота" \
+            v_off   "Голос: выключить виртуальный микрофон" \
+            c_blur  "Камера: размытие фона" \
+            c_solid "Камера: тёмный однотонный фон" \
+            c_ava   "Камера: 2D-маска (мультяшный аватар)" \
+            c_off   "Камера: выключить виртуальную камеру" \
+            edit    "Редактировать скрипты и ярлыки MyOS") || exit 0
+
+          case "$ch" in
+            v_deep)  voice_start deep ;;
+            v_high)  voice_start high ;;
+            v_robot) voice_start robot ;;
+            v_off)   voice_stop; zenity --info --width=360 --text="Виртуальный микрофон остановлен." ;;
+            c_blur)  cam_start blur ;;
+            c_solid) cam_start solid ;;
+            c_ava)   cam_start avatar ;;
+            c_off)   cam_stop; zenity --info --width=360 --text="Виртуальная камера остановлена." ;;
+            edit)    edit_myos ;;
+          esac
+          STUDIO
+          chmod +x config/includes.chroot/usr/local/bin/myos-studio
+
+          cat > config/includes.chroot/usr/share/applications/myos-studio.desktop <<'STAPP'
+          [Desktop Entry]
+          Type=Application
+          Name=MyOS: Студия приватности и кода
+          Comment=Голосовые фильтры, фон и 2D-маска камеры, редактор скриптов ОС
+          Exec=/usr/local/bin/myos-studio
+          Icon=camera-web
+          Categories=AudioVideo;Settings;
+          STAPP
+
+          cat > config/includes.chroot/usr/local/bin/myos-shield <<'SHIELD'
+          #!/bin/bash
+          # Многослойный щит безопасности MyOS: ClamAV, Firejail, debsums, аудит автозапуска и портов.
+          show_text() {
+            local title="$1"
+            zenity --text-info --title="$title" --width=760 --height=480 --font="Monospace 9"
+          }
+
+          ch=$(zenity --list --title="MyOS: Щит безопасности" --width=500 --height=390 --hide-column=1 \
+            --column=id --column="Действие" \
+            update   "Обновить базы вирусов ClamAV (freshclam)" \
+            scan     "Проверить папку или флешку (ClamAV)" \
+            sandbox  "Запустить Firefox в песочнице (Firejail)" \
+            checksum "Проверить целостность системных пакетов (debsums)" \
+            ports    "Показать автозапуск и открытые порты" \
+            audit    "Быстрый аудит системы (lynis)") || exit 0
+
+          case "$ch" in
+            update)
+              pkexec freshclam 2>&1 | show_text "Обновление баз ClamAV" ;;
+            scan)
+              dir=$(zenity --file-selection --directory --title="Выбери папку для проверки" --filename="$HOME/") || exit 0
+              clamscan -r --infected --bell "$dir" 2>&1 | show_text "Результат проверки ClamAV: $dir" ;;
+            sandbox)
+              setsid firejail firefox-esr >/dev/null 2>&1 &
+              zenity --info --width=380 --text="Firefox запущен в изолированной песочнице Firejail." ;;
+            checksum)
+              debsums -s 2>&1 | {
+                out=$(cat)
+                [ -n "$out" ] && printf '%s\n' "$out" || echo "Изменённых файлов системных пакетов не обнаружено."
+              } | show_text "Проверка целостности (debsums)" ;;
+            ports)
+              {
+                echo "=== Пользовательский автозапуск (~/.config/autostart) ==="
+                ls -la "$HOME/.config/autostart" 2>/dev/null || echo "(пусто)"
+                echo ""
+                echo "=== Системный автозапуск (/etc/xdg/autostart) ==="
+                ls -1 /etc/xdg/autostart 2>/dev/null || echo "(пусто)"
+                echo ""
+                echo "=== Активные службы systemd ==="
+                systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | head -n 40
+                echo ""
+                echo "=== Слушающие и активные сокеты (ss -tunp) ==="
+                ss -tunp 2>/dev/null
+              } | show_text "Автозапуск и сетевые соединения" ;;
+            audit)
+              pkexec lynis audit system --quick --no-colors 2>&1 | show_text "Аудит безопасности Lynis" ;;
+          esac
+          SHIELD
+          chmod +x config/includes.chroot/usr/local/bin/myos-shield
+
+          cat > config/includes.chroot/usr/share/applications/myos-shield.desktop <<'SHAPP'
+          [Desktop Entry]
+          Type=Application
+          Name=MyOS: Щит безопасности
+          Comment=ClamAV, песочница Firejail, проверка целостности, порты и Lynis
+          Exec=/usr/local/bin/myos-shield
+          Icon=security-high
+          Categories=System;Security;Settings;
+          SHAPP
 
           cat > config/includes.chroot/usr/local/bin/myos-monitor <<'MON'
           #!/bin/bash
@@ -847,35 +979,6 @@ jobs:
           Icon=utilities-system-monitor
           Categories=System;Settings;
           MAPP
-
-          cat > config/includes.chroot/etc/systemd/system/myos-zapret.service <<'ZSVC'
-          [Unit]
-          Description=MyOS: обход блокировок DPI (nfqws)
-          After=network-online.target
-          Wants=network-online.target
-
-          [Service]
-          Type=simple
-          ExecStartPre=/usr/local/bin/myos-zapret rules-add
-          ExecStart=/usr/local/bin/myos-zapret run
-          ExecStopPost=/usr/local/bin/myos-zapret rules-del
-          Restart=on-failure
-          RestartSec=5
-
-          [Install]
-          WantedBy=multi-user.target
-          ZSVC
-          ln -sf ../myos-zapret.service config/includes.chroot/etc/systemd/system/multi-user.target.wants/myos-zapret.service
-
-          cat > config/includes.chroot/usr/share/applications/myos-zapret.desktop <<'ZAPP'
-          [Desktop Entry]
-          Type=Application
-          Name=MyOS: обход блокировок (DPI)
-          Comment=Включить, выключить или подобрать обход для Discord и YouTube
-          Exec=/usr/local/bin/myos-zapret
-          Icon=network-vpn
-          Categories=Network;Settings;
-          ZAPP
 
           cat > config/includes.chroot/usr/share/applications/myos-sound-fix.desktop <<'SFAPP'
           [Desktop Entry]
