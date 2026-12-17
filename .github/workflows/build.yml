@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 env:
-  OS_NAME: MyOS   # название системы: латиницей, без пробелов
+  OS_NAME: MyOS-lite   # название системы: латиницей, без пробелов
 
 jobs:
   iso:
@@ -62,8 +62,6 @@ jobs:
           network-manager-gnome
           firefox-esr
           firefox-esr-l10n-ru
-          vlc
-          lynis
           debsecan
           unattended-upgrades
           zenity
@@ -73,7 +71,6 @@ jobs:
           gnome-themes-extra
           papirus-icon-theme
           cheese
-          gamemode
           procps
           tor
           wireguard-tools
@@ -96,13 +93,6 @@ jobs:
           xfce4-notifyd
           wget
           ca-certificates
-          firmware-linux
-          firmware-iwlwifi
-          firmware-realtek
-          firmware-atheros
-          firmware-brcm80211
-          firmware-mediatek
-          firmware-sof-signed
           LIST
 
           cat > config/hooks/normal/0100-name.hook.chroot <<HOOK
@@ -114,7 +104,8 @@ jobs:
 
           mkdir -p config/includes.chroot/usr/local/bin config/includes.chroot/usr/share/applications \
             config/includes.chroot/etc/xdg/autostart config/includes.chroot/usr/share/backgrounds/myos \
-            config/includes.chroot/etc/firefox-esr/policies
+            config/includes.chroot/etc/firefox-esr/policies config/includes.chroot/usr/local/lib \
+            config/includes.chroot/etc/systemd/system
 
           cat > config/includes.chroot/etc/firefox-esr/policies/policies.json <<'FFPOL'
           {
@@ -1299,9 +1290,14 @@ jobs:
           #!/bin/bash
           # Весь TCP и DNS идут через Tor, остальной интернет-трафик блокируется
           [ "$(id -u)" = 0 ] || exec pkexec env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" "$0" "$@"
+          BR=/etc/tor/myos-bridges.conf
+          torcheck() { curl -s --max-time 5 --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip | grep -q '"IsTor":true'; }
           on() {
+            off
             systemctl restart tor@default || return 1
-            nft delete table inet myos_anon 2>/dev/null
+            # Правила включаем только после подключения Tor, иначе пропадёт весь интернет
+            for i in $(seq 1 40); do torcheck && break; sleep 3; done
+            torcheck || return 2
             nft -f - <<'NFT'
           table inet myos_anon {
             chain nat {
@@ -1325,14 +1321,32 @@ jobs:
           NFT
           }
           off() { nft delete table inet myos_anon 2>/dev/null; }
-          ch=$(zenity --list --title="Кибер аноним" --width=420 --height=280 --hide-column=1 \
-            --column=id --column="Действие" on "Включить (через Tor)" off "Выключить" check "Проверить мой IP") || exit 0
+          bridges() {
+            zenity --info --width=460 --text="Tor в России часто блокируют, помогают мосты. Получить их можно на сайте bridges.torproject.org (тип obfs4) или в Telegram-боте @GetBridgesBot. Вставь строки, начинающиеся со слова obfs4, в следующем окне." 
+            t=$(zenity --text-info --editable --width=560 --height=320 --title="Мосты Tor (по одной в строке)") || return
+            t=$(printf '%s\n' "$t" | sed 's/^[Bb]ridge //' | grep -E '^obfs4 ')
+            if [ -z "$t" ]; then
+              : > "$BR"; zenity --info --text="Строк obfs4 не найдено, мосты отключены."
+            else
+              { echo "UseBridges 1"; echo "ClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy"
+                printf '%s\n' "$t" | sed 's/^/Bridge /'; } > "$BR"
+              zenity --info --text="Мосты сохранены. Теперь нажми «Включить»."
+            fi
+          }
+          ch=$(zenity --list --title="Кибер аноним" --width=420 --height=330 --hide-column=1 \
+            --column=id --column="Действие" on "Включить (через Tor)" off "Выключить" bridges "Добавить мосты (если Tor не подключается)" check "Проверить мой IP") || exit 0
           case "$ch" in
-            on) if on; then zenity --info --text="Включено. Подожди полминуты и проверь IP. Звонки (UDP) в этом режиме не работают."
-                else off; zenity --error --text="Не удалось включить Tor"; fi ;;
+            on) (echo "# Подключаюсь к Tor, это может занять до двух минут..."; on; echo $? > /tmp/myos-anon-rc) | zenity --progress --pulsate --auto-close --no-cancel --title="Кибер аноним" --text="Подключение..."
+                rc=$(cat /tmp/myos-anon-rc 2>/dev/null); rm -f /tmp/myos-anon-rc
+                case "$rc" in
+                  0) zenity --info --text="Включено, трафик идёт через Tor. Звонки (UDP) в этом режиме не работают." ;;
+                  2) off; zenity --warning --width=420 --text="Tor не подключился за две минуты, и интернет не заблокирован. Скорее всего, Tor блокирует провайдер. Выбери «Добавить мосты»." ;;
+                  *) off; zenity --error --text="Не удалось запустить Tor." ;;
+                esac ;;
             off) off; zenity --info --text="Выключено" ;;
+            bridges) bridges ;;
             check) r=$(curl -s --max-time 30 https://check.torproject.org/api/ip)
-                   zenity --info --no-markup --text="${r:-Нет ответа}" ;;
+                   zenity --info --no-markup --text="${r:-Нет ответа: Tor не подключён или не включён режим.}" ;;
           esac
           ANON
 
@@ -1346,8 +1360,12 @@ jobs:
                  nmcli connection delete myosvpn 2>/dev/null
                  out=$(nmcli connection import type wireguard file "$t/myosvpn.conf" 2>&1)
                  rm -rf "$t" ;;
-            up) out=$(nmcli connection up myosvpn 2>&1) ;;
-            down) out=$(nmcli connection down myosvpn 2>&1) ;;
+            up|down)
+              if ! nmcli -g NAME connection show | grep -qx myosvpn; then
+                zenity --warning --width=420 --text="Сначала выбери «Загрузить конфиг WireGuard» и укажи файл .conf от своего VPN-сервера."
+                exit 0
+              fi
+              out=$(nmcli connection "$ch" myosvpn 2>&1) ;;
           esac
           zenity --info --no-markup --width=420 --text="$out"
           VPN
@@ -1400,6 +1418,9 @@ jobs:
           #!/bin/sh
           set -e
           printf '\nVirtualAddrNetworkIPv4 10.192.0.0/10\nAutomapHostsOnResolve 1\nTransPort 127.0.0.1:9040\nDNSPort 127.0.0.1:9053\n' >> /etc/tor/torrc
+          touch /etc/tor/myos-bridges.conf
+          echo '%include /etc/tor/myos-bridges.conf' >> /etc/tor/torrc
+          apt-get install -y obfs4proxy || true
           cat > /etc/nftables.conf <<'FW'
           #!/usr/sbin/nft -f
           flush ruleset
@@ -1417,27 +1438,130 @@ jobs:
           chgrp sudo /var/lib/myos
           chmod 2775 /var/lib/myos
           systemctl enable nftables clamav-daemon clamav-freshclam
+          mkdir -p /etc/initramfs-tools/conf.d
+          echo 'COMPRESS=gzip' > /etc/initramfs-tools/conf.d/myos-compress
+          for k in $(ls /lib/modules); do dkms autoinstall -k "$k" || true; done
+          depmod -a $(ls /lib/modules | head -n 1) || true
+          echo '=== MyOS: проверка модуля камеры ==='
+          find /lib/modules -name 'v4l2loopback*' || true
+          dkms status || true
+          ls /usr/src /lib/modules || true
+          tail -n 40 /var/lib/dkms/v4l2loopback/*/build/make.log 2>/dev/null || true
+          update-initramfs -u -k all
           SEC
           chmod +x config/hooks/normal/0300-security.hook.chroot
 
-          cat > config/hooks/normal/0200-apps.hook.chroot <<'APPS'
+          cat > config/includes.chroot/usr/local/lib/myos-discord-opts.sh <<'DSTRAT'
+          # Варианты обхода для nfqws; номер выбирается автоматически
+          COUNT=4
+          strat() {
+            local voice="--filter-udp=50000-65535 --dpi-desync=fake --dpi-desync-any-protocol --dpi-desync-cutoff=d3 --dpi-desync-repeats=6"
+            local quic="--filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=6"
+            case "$1" in
+              1) echo "--filter-tcp=443 --dpi-desync=fake,multidisorder --dpi-desync-split-pos=1,midsld --dpi-desync-fooling=badseq,md5sig --new $quic --new $voice" ;;
+              2) echo "--filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,midsld --dpi-desync-fake-tls=0x00000000 --dpi-desync-fake-tls=! --dpi-desync-repeats=2 --dpi-desync-fooling=badseq --new $quic --new $voice" ;;
+              3) echo "--filter-tcp=443 --dpi-desync=fake,split2 --dpi-desync-ttl=3 --new $quic --new $voice" ;;
+              4) echo "--filter-tcp=443 --dpi-desync=split2 --dpi-desync-split-pos=1 --new $quic --new $voice" ;;
+            esac
+          }
+          DSTRAT
+
+          cat > config/includes.chroot/usr/local/bin/myos-discord-run <<'DRUN'
+          #!/bin/bash
+          # Служба: запускает nfqws с выбранным вариантом
+          . /usr/local/lib/myos-discord-opts.sh
+          [ -f /etc/myos-discord.conf ] && . /etc/myos-discord.conf
+          [ -n "$N" ] || exit 0
+          [ -x /opt/myos-zapret/nfqws ] || exit 1
+          nft delete table inet myos_zapret 2>/dev/null
+          nft -f - <<NFT
+          table inet myos_zapret {
+            chain post {
+              type filter hook postrouting priority 101; policy accept;
+              meta mark & 0x40000000 == 0 tcp dport 443 ct original packets 1-6 queue num 200 bypass
+              meta mark & 0x40000000 == 0 udp dport { 443, 50000-65535 } ct original packets 1-6 queue num 200 bypass
+            }
+          }
+          NFT
+          exec /opt/myos-zapret/nfqws --qnum=200 $(strat "$N")
+          DRUN
+
+          cat > config/includes.chroot/etc/systemd/system/myos-zapret.service <<'DUNIT'
+          [Unit]
+          Description=MyOS: обход блокировки Discord
+          After=network-online.target
+
+          [Service]
+          ExecStart=/usr/local/bin/myos-discord-run
+          ExecStopPost=-/usr/sbin/nft delete table inet myos_zapret
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+          DUNIT
+
+          cat > config/includes.chroot/usr/local/bin/myos-discord <<'DMENU'
+          #!/bin/bash
+          [ "$(id -u)" = 0 ] || exec pkexec env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" "$0" "$@"
+          . /usr/local/lib/myos-discord-opts.sh
+          check() { curl -s -o /dev/null --max-time 8 https://discord.com && curl -s -o /dev/null --max-time 8 https://gateway.discord.gg; }
+          off() { systemctl disable --now myos-zapret 2>/dev/null; nft delete table inet myos_zapret 2>/dev/null; }
+          ch=$(zenity --list --title="Discord без блокировки" --width=420 --height=280 --hide-column=1 \
+            --column=id --column="Действие" on "Включить (подберётся само)" off "Выключить" test "Проверить доступ") || exit 0
+          case "$ch" in
+            on)
+              if [ ! -x /opt/myos-zapret/nfqws ]; then
+                zenity --error --text="Компонент nfqws не установлен в этой сборке."; exit 1
+              fi
+              off
+              if check; then
+                zenity --info --text="Discord и так открывается, обход не нужен."; exit 0
+              fi
+              (
+                for i in $(seq 1 "$COUNT"); do
+                  echo "# Пробую вариант $i из $COUNT..."
+                  echo "N=$i" > /etc/myos-discord.conf
+                  systemctl restart myos-zapret; sleep 3
+                  if check; then echo "N=$i" > /etc/myos-discord.conf; systemctl enable myos-zapret >/dev/null 2>&1; touch /tmp/myos-discord-ok; break; fi
+                done
+                echo 100
+              ) | zenity --progress --pulsate --auto-close --no-cancel --title="Discord" --text="Подбор..."
+              if [ -f /tmp/myos-discord-ok ]; then
+                rm -f /tmp/myos-discord-ok
+                zenity --info --text="Готово, работает. Запускается сам при старте системы."
+              else
+                off
+                zenity --warning --text="Ни один вариант не подошёл. Нужен другой способ (например, VPN)."
+              fi ;;
+            off) off; zenity --info --text="Выключено." ;;
+            test) if check; then zenity --info --text="Discord доступен."; else zenity --warning --text="Discord недоступен."; fi ;;
+          esac
+          DMENU
+
+          cat > config/includes.chroot/usr/share/applications/myos-discord.desktop <<'DAPP'
+          [Desktop Entry]
+          Type=Application
+          Name=Discord без блокировки
+          Exec=/usr/local/bin/myos-discord
+          Icon=discord
+          Categories=Network;Settings;
+          DAPP
+          chmod +x config/includes.chroot/usr/local/bin/myos-discord config/includes.chroot/usr/local/bin/myos-discord-run
+
+          cat > config/hooks/normal/0310-zapret.hook.chroot <<'ZHOOK'
           #!/bin/sh
-          set -e
-          export DEBIAN_FRONTEND=noninteractive
+          apt-get install -y git ca-certificates
+          if git clone --depth 1 --branch v72.12 https://github.com/bol-van/zapret /tmp/zapret && [ -f /tmp/zapret/binaries/linux-x86_64/nfqws ]; then
+            mkdir -p /opt/myos-zapret
+            cp /tmp/zapret/binaries/linux-x86_64/nfqws /opt/myos-zapret/nfqws
+            chmod +x /opt/myos-zapret/nfqws
+          else
+            echo "zapret не загружен, обход Discord не будет установлен"
+          fi
+          rm -rf /tmp/zapret
+          ZHOOK
+          chmod +x config/hooks/normal/0310-zapret.hook.chroot
 
-          dpkg --add-architecture i386
-          echo "deb http://deb.debian.org/debian trixie-backports main" > /etc/apt/sources.list.d/backports.list
-          apt-get update
-          apt-get install -y steam-installer mesa-vulkan-drivers:i386 libgl1-mesa-dri:i386
-          apt-get install -y mangohud || true
-          apt-get install -y mangohud:i386 || true
-          apt-get install -y -t trixie-backports telegram-desktop
-
-          wget -O /tmp/discord.deb "https://discord.com/api/download?platform=linux&format=deb"
-          apt-get install -y /tmp/discord.deb
-          rm /tmp/discord.deb
-          APPS
-          chmod +x config/hooks/normal/0200-apps.hook.chroot
 
           lb build
           cp ./*.iso "/work/$OS_NAME.iso"
